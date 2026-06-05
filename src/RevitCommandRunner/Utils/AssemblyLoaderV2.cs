@@ -28,17 +28,43 @@ namespace RevitCommandRunner.Utils
             // First try the dependency resolver (uses .deps.json)
             string? assemblyPath = _resolver.ResolveAssemblyToPath(assemblyName);
             if (assemblyPath != null)
-                return LoadFromAssemblyPath(assemblyPath);
+            {
+                return LoadAssemblySafely(assemblyPath);
+            }
 
             // Fallback: probe the plugin directory for the DLL
             // This handles dependencies like Xbim.Ifc that aren't in .deps.json
             string fileName = assemblyName.Name + ".dll";
             string localPath = Path.Combine(_pluginDirectory, fileName);
             if (File.Exists(localPath))
-                return LoadFromAssemblyPath(localPath);
+            {
+                return LoadAssemblySafely(localPath);
+            }
 
             // Not found - let default resolution handle it
             return null;
+        }
+        
+        /// <summary>
+        /// Load an assembly with automatic unblocking and stream-based loading to avoid file locks.
+        /// </summary>
+        private Assembly? LoadAssemblySafely(string assemblyPath)
+        {
+            try
+            {
+                // Unblock first to remove Zone.Identifier
+                AssemblyLoaderV2.TryUnblockFile(assemblyPath);
+                
+                // Always use stream loading to avoid file locks
+                using (var stream = new FileStream(assemblyPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    return LoadFromStream(stream);
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
@@ -72,11 +98,23 @@ namespace RevitCommandRunner.Utils
         /// <summary>
         /// Load assembly using collectible AssemblyLoadContext (.NET 8.0+).
         /// Supports true unloading after execution.
+        /// Uses stream-based loading to avoid file locks (enables hot-reload).
+        /// Handles LOAD_FROM_BLOCKED_ZONE errors (0x80131515) from cloud-synced folders.
         /// </summary>
         private static (Assembly, Action?) LoadWithContext(string dllPath)
         {
             var context = new CollectibleAssemblyLoadContext(dllPath);
-            var assembly = context.LoadFromAssemblyPath(dllPath);
+            Assembly assembly;
+
+            // Unblock the file first to remove Zone.Identifier
+            TryUnblockFile(dllPath);
+
+            // Always use stream loading to avoid file locks (critical for hot-reload)
+            // This allows the user to rebuild their DLL while Revit is running
+            using (var stream = new FileStream(dllPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                assembly = context.LoadFromStream(stream);
+            }
 
             // Return unload action
             Action unload = () =>
@@ -92,6 +130,29 @@ namespace RevitCommandRunner.Utils
             return (assembly, unload);
         }
 #endif
+
+        /// <summary>
+        /// Programmatically unblock a file by removing Zone.Identifier alternate data stream.
+        /// This is equivalent to right-click > Properties > Unblock in Windows Explorer.
+        /// </summary>
+        public static void TryUnblockFile(string filePath)
+        {
+            try
+            {
+                string zoneIdentifier = filePath + ":Zone.Identifier";
+                if (File.Exists(zoneIdentifier))
+                {
+                    File.Delete(zoneIdentifier);
+                    Console.WriteLine($"[Info] Unblocked file: {Path.GetFileName(filePath)}");
+                }
+            }
+            catch (Exception ex)
+            {
+                // Non-critical - ignore unblock failures
+                Console.WriteLine($"[Warning] Could not unblock file: {ex.Message}");
+            }
+        }
+
 
         /// <summary>
         /// Load assembly from bytes (fallback for .NET Framework 4.8).

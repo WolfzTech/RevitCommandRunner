@@ -45,6 +45,7 @@ desktop.ini
 # Installer build artifacts
 installer/bin/
 installer/obj/
+installer/staging/
 installer/RevitCommandRunnerInstaller/bin/
 installer/RevitCommandRunnerInstaller/obj/
 

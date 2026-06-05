@@ -115,3 +115,46 @@ public class MyCommand : IExternalCommandWithUIApp
 ```
 
 Standard `IExternalCommand` is also supported, but `IExternalCommandWithUIApp` is preferred.
+
+## Troubleshooting
+
+### Assembly Loading Errors (0x80131515)
+
+If you encounter errors like:
+
+```
+Could not load file or assembly 'YourDLL, Version=X.X.X.X, Culture=neutral, PublicKeyToken=null'. 
+Operation is not supported. (0x80131515)
+```
+
+This is the `LOAD_FROM_BLOCKED_ZONE` error caused by Windows security restrictions. It occurs when:
+
+- Your DLL is in a **cloud-synced folder** (OneDrive, Dropbox, Google Drive, etc.)
+- The DLL is marked as **"downloaded from the internet"** by Windows
+- The path is treated as an **untrusted zone**
+
+**The Fix (Automatic in v1.0.3+)**
+
+RevitCommandRunner automatically handles this by:
+
+1. **Programmatically unblocking files** - Removes the `Zone.Identifier` alternate data stream
+2. **Fallback to byte-stream loading** - If unblocking fails, loads assemblies via memory stream
+3. **Dependency resolution** - Applies the same logic to all dependency DLLs
+
+**Manual Workaround (If Needed)**
+
+If issues persist, manually unblock your DLLs:
+
+```powershell
+Unblock-File -Path "d:\YourProject\bin\2026\*.dll"
+```
+
+Or move your project outside cloud-synced folders to a local directory like `C:\Projects\`.
+
+**Technical Details**
+
+The error code `0x80131515` specifically means the assembly is from an untrusted zone. The fix is implemented in:
+
+- [`AssemblyLoaderV2.cs`](src/RevitCommandRunner/Utils/AssemblyLoaderV2.cs) - Main assembly loader with unblocking
+- [`CommandExecutor.cs`](src/RevitCommandRunner/Core/CommandExecutor.cs) - Dependency resolver with fallback
+- [`CollectibleAssemblyLoadContext`](src/RevitCommandRunner/Utils/AssemblyLoaderV2.cs#L15) - .NET 8+ context loader

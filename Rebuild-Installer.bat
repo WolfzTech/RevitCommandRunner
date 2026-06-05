@@ -9,7 +9,7 @@ if not "%REBUILD_INSTALLER_KEEP_OPEN%"=="1" (
 
 set "ROOT=%~dp0"
 set "VERSION=%~1"
-if "%VERSION%"=="" set "VERSION=1.0.2"
+if "%VERSION%"=="" set "VERSION=1.0.4"
 
 echo.
 echo ========================================

@@ -45,7 +45,23 @@ namespace RevitCommandRunner.Core
             {
                 try
                 {
+                    // Try to unblock the file first
+                    AssemblyLoaderV2.TryUnblockFile(dllPath);
                     return Assembly.LoadFrom(dllPath);
+                }
+                catch (FileLoadException ex) when (ex.HResult == unchecked((int)0x80131515))
+                {
+                    // LOAD_FROM_BLOCKED_ZONE - use byte stream fallback
+                    try
+                    {
+                        Console.WriteLine($"[Warning] Dependency blocked by Windows security. Using byte stream: {dllFileName}");
+                        byte[] assemblyBytes = File.ReadAllBytes(dllPath);
+                        return Assembly.Load(assemblyBytes);
+                    }
+                    catch
+                    {
+                        return null;
+                    }
                 }
                 catch
                 {
@@ -137,13 +153,19 @@ namespace RevitCommandRunner.Core
             // Store original DLL directory for dependency resolution
             _originalDllDirectory = Path.GetDirectoryName(request.DllPath);
 
-            // Copy DLL to temp location for hot-reload
-            string tempDllPath = AssemblyLoader.CopyToTempWithTimestamp(request.DllPath);
+#if NETCOREAPP
+            // .NET 8+ (Revit 2025+): Load directly - AssemblyLoadContext supports true unloading
+            string dllPath = request.DllPath;
+#else
+            // .NET Framework 4.8 (Revit 2021-2024): Copy to temp for hot-reload
+            // (Assembly.Load(bytes) doesn't lock the original file)
+            string dllPath = AssemblyLoader.CopyToTempWithTimestamp(request.DllPath);
+#endif
 
             Action? unloadAssembly = null;
             try
             {
-                var loadResult = AssemblyLoaderV2.LoadAssembly(tempDllPath);
+                var loadResult = AssemblyLoaderV2.LoadAssembly(dllPath);
                 Assembly assembly = loadResult.Assembly;
                 unloadAssembly = loadResult.Unload;
 

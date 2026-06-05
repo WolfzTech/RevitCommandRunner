@@ -26,7 +26,13 @@ namespace RevitCommandRunner.Utils
 
             string tempDllPath = Path.Combine(tempDir, $"{fileName}_{timestamp}{extension}");
 
+            // Unblock the original file BEFORE copying to prevent Zone.Identifier propagation
+            AssemblyLoaderV2.TryUnblockFile(originalDllPath);
+
             File.Copy(originalDllPath, tempDllPath, overwrite: true);
+
+            // Unblock the temp copy - File.Copy also copies Zone.Identifier!
+            AssemblyLoaderV2.TryUnblockFile(tempDllPath);
 
             // Also copy PDB if exists for better debugging
             string originalPdbPath = Path.ChangeExtension(originalDllPath, ".pdb");
