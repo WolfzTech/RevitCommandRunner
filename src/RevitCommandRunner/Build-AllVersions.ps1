@@ -88,6 +88,32 @@ foreach ($version in $revitVersions) {
             Copy-Item -Path "$versionOutput\RevitCommandRunner.pdb" -Destination $yearDir -ErrorAction SilentlyContinue
             Copy-Item -Path "$versionOutput\Newtonsoft.Json.dll" -Destination $yearDir -ErrorAction SilentlyContinue
 
+            # Roslyn (run_csharp) is shared by all years on the same runtime: Contents\Roslyn\net48 or Contents\Roslyn\netcore
+            $roslynKind = if ($framework -eq "net48") { "net48" } else { "netcore" }
+            $roslynDir = Join-Path $bundleDir "Roslyn\$roslynKind"
+            if (-not (Test-Path (Join-Path $roslynDir "Microsoft.CodeAnalysis.CSharp.dll"))) {
+                New-Item -ItemType Directory -Path $roslynDir -Force | Out-Null
+                if ($roslynKind -eq "net48") {
+                    # .NET Framework builds copy Roslyn and its System.* polyfills to the output folder
+                    Get-ChildItem -Path $versionOutput -Filter *.dll |
+                        Where-Object { $_.Name -notin @("RevitCommandRunner.dll", "Newtonsoft.Json.dll") -and $_.Name -notlike "RevitAPI*" -and $_.Name -notlike "AdWindows*" -and $_.Name -notlike "UIFramework*" } |
+                        Copy-Item -Destination $roslynDir
+                }
+                else {
+                    # .NET 8+ library builds do not copy NuGet packages; take Roslyn from the package cache
+                    # (its other dependencies ship with the .NET runtime)
+                    $roslynVersion = ([regex]'Microsoft\.CodeAnalysis\.CSharp" Version="([^"]+)"').Match($originalContent).Groups[1].Value
+                    $nugetRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME ".nuget\packages" }
+                    foreach ($pkg in @("microsoft.codeanalysis.common", "microsoft.codeanalysis.csharp")) {
+                        $lib = Join-Path $nugetRoot "$pkg\$roslynVersion\lib\net7.0"
+                        Copy-Item -Path (Join-Path $lib "*.dll") -Destination $roslynDir
+                    }
+                }
+                if (-not (Test-Path (Join-Path $roslynDir "Microsoft.CodeAnalysis.CSharp.dll"))) {
+                    throw "Roslyn was not packaged into $roslynDir"
+                }
+            }
+
             $manifestSource = Join-Path $PSScriptRoot "..\..\installer\RevitCommandRunner.addin"
             if (Test-Path $manifestSource) {
                 Copy-Item -Path $manifestSource -Destination $yearDir -Force

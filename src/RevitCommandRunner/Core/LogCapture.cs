@@ -32,6 +32,7 @@ namespace RevitCommandRunner.Core
                 return;
 
             _logs.Clear();
+            _stringWriter.GetStringBuilder().Clear(); // otherwise every result repeats the logs of all earlier commands
             Console.SetOut(_stringWriter);
             Console.SetError(_stringWriter);
             _isCapturing = true;

@@ -16,7 +16,7 @@ import * as os from "os";
 const QUEUE_DIR = path.join(os.homedir(), "AppData", "Local", "RevitCommandRunner");
 const QUEUE_FILE = path.join(QUEUE_DIR, "command-queue.json");
 const RESULTS_DIR = path.join(QUEUE_DIR, "results");
-const SERVER_VERSION = "1.1.0";
+const SERVER_VERSION = "1.3.0";
 const INSTANCES_DIR = path.join(QUEUE_DIR, "instances");
 const ISSUES_DIR = path.join(QUEUE_DIR, "issues");
 
@@ -27,6 +27,14 @@ Multiple Revit instances (e.g. Revit 2024 and Revit 2027) can run at the same ti
 - Pass instanceId (or revitVersion) to execute_revit_command whenever more than one instance is running. If the user did not say which Revit to use and several are running, ask them instead of guessing - they may be working in one of them.
 - Build the command DLL against the Revit API version of the instance you target.
 
+Built-in view tools need no DLL: list_views, get_view_info, activate_view, set_view_properties, set_view_camera, create_3d_view and capture_view. They act on the active document of the target instance.
+- capture_view returns the rendered view as an image you can look at. Use it to check the result of camera or property changes and iterate (e.g. orbit, capture again).
+- An existing 3D view cannot be switched between perspective and isometric; use create_3d_view with perspective true/false (it copies the camera of the active or given 3D view).
+- Lengths default to feet (Revit internal units); pass units: "mm" or "m" to work in metric.
+- run_csharp compiles and runs a C# method body inside Revit (no project or DLL needed) and returns its return value as JSON. Prefer it for queries and small model edits; build a DLL for large, multi-file or reusable commands. It is off unless the user enabled it in the installer; if it reports that it is off, tell the user rather than retrying.
+- Use transaction: "rollback" to try out model changes without keeping them.
+- Commands built into a DLL can also return images: put an absolute file path in customData.imagePath (or a list in customData.imagePaths) and the image is returned with the result.
+
 Problems with the add-in itself: if you hit anything that looks like a bug, limitation, confusing behaviour or missing feature of RevitCommandRunner (the add-in, this MCP server, the queue/result files, assembly loading, timeouts, wrong or missing instance info, unclear errors) rather than a bug in the user's own command code, do two things:
 1. Tell the user plainly in your reply, so they can improve the add-in.
 2. Call report_addin_issue with what happened, what you expected, and the details needed to reproduce it.
@@ -35,8 +43,10 @@ Do not silently work around add-in problems.`;
 interface CommandRequest {
   id: string;
   timestamp: string;
-  dll: string;
-  command: string;
+  dll?: string;
+  command?: string;
+  builtin?: string;
+  params?: Record<string, any>;
   args?: string[];
   metadata?: Record<string, any>;
 }
@@ -237,12 +247,33 @@ async function listRecentResults(limit: number = 10, instanceId?: string): Promi
   }
 }
 
-// Helper: Execute Revit command
+// Helper: Execute Revit command from a DLL
 async function executeRevitCommand(
   dllPath: string,
   commandClassName: string,
   args?: string[],
   timeoutSeconds: number = 60,
+  instanceId?: string,
+  revitVersion?: string
+): Promise<CommandResult> {
+  return sendRequest({ dll: dllPath, command: commandClassName, args: args || [] }, timeoutSeconds, instanceId, revitVersion);
+}
+
+// Helper: Run a command built into the add-in (no DLL)
+async function executeBuiltin(
+  builtin: string,
+  params: Record<string, any>,
+  timeoutSeconds: number = 60,
+  instanceId?: string,
+  revitVersion?: string
+): Promise<CommandResult> {
+  return sendRequest({ builtin, params }, timeoutSeconds, instanceId, revitVersion);
+}
+
+// Helper: Queue a request for one Revit instance and wait for its result
+async function sendRequest(
+  body: Pick<CommandRequest, "dll" | "command" | "args" | "builtin" | "params">,
+  timeoutSeconds: number,
   instanceId?: string,
   revitVersion?: string
 ): Promise<CommandResult> {
@@ -256,9 +287,7 @@ async function executeRevitCommand(
   const request: CommandRequest = {
     id,
     timestamp: new Date().toISOString(),
-    dll: dllPath,
-    command: commandClassName,
-    args: args || [],
+    ...body,
     metadata: {
       source: "mcp-server",
       targetInstanceId: instance.instanceId,
@@ -283,6 +312,51 @@ async function executeRevitCommand(
           : `that Revit process is no longer running)`)
     );
   }
+}
+
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+// Helper: Turn a command result into MCP content: the JSON as text, plus any images it points to
+// (customData.imagePath or customData.imagePaths) as image content the AI can see.
+async function resultContent(result: CommandResult): Promise<any[]> {
+  const content: any[] = [{ type: "text", text: JSON.stringify(result, null, 2) }];
+  const data = result.customData || {};
+  const paths: string[] = [];
+  if (typeof data.imagePath === "string") paths.push(data.imagePath);
+  if (Array.isArray(data.imagePaths)) paths.push(...data.imagePaths.filter((p: unknown) => typeof p === "string"));
+
+  for (const imagePath of [...new Set(paths)]) {
+    const mimeType = IMAGE_MIME[path.extname(imagePath).toLowerCase()];
+    if (!mimeType) {
+      content.push({ type: "text", text: `Image not attached (unsupported type): ${imagePath}` });
+      continue;
+    }
+    try {
+      const stat = await fs.stat(imagePath);
+      if (stat.size > MAX_IMAGE_BYTES) {
+        content.push({
+          type: "text",
+          text: `Image not attached (${(stat.size / 1048576).toFixed(1)} MB is over the ${MAX_IMAGE_BYTES / 1048576} MB limit; capture at a smaller width or as jpg): ${imagePath}`,
+        });
+        continue;
+      }
+      const bytes = await fs.readFile(imagePath);
+      content.push({ type: "image", data: bytes.toString("base64"), mimeType });
+    } catch (error) {
+      content.push({
+        type: "text",
+        text: `Image not attached (could not read ${imagePath}: ${error instanceof Error ? error.message : String(error)})`,
+      });
+    }
+  }
+  return content;
 }
 
 // Helper: Get command result by ID
@@ -350,12 +424,231 @@ const instanceSelectorProps = {
   },
 };
 
+const unitsProp = {
+  units: {
+    type: "string",
+    enum: ["ft", "in", "mm", "cm", "m"],
+    description: "Length units for points, distances and returned coordinates (default ft, Revit internal units)",
+  },
+};
+const viewProp = {
+  viewId: {
+    type: "string",
+    description: "View element id or exact view name (see list_views). Defaults to the active view.",
+  },
+};
+const timeoutProp = {
+  timeoutSeconds: { type: "number", description: "Maximum time to wait (default: 60)", default: 60 },
+};
+const point3 = (description: string) => ({
+  type: "array",
+  items: { type: "number" },
+  minItems: 3,
+  maxItems: 3,
+  description,
+});
+
+// Built-in view tools: MCP tool name -> add-in built-in command name
+const BUILTIN_TOOLS: Record<string, string> = {
+  list_views: "list_views",
+  get_view_info: "get_view_info",
+  activate_view: "activate_view",
+  set_view_properties: "set_view_properties",
+  set_view_camera: "set_view_camera",
+  create_3d_view: "create_3d_view",
+  capture_view: "capture_view",
+  run_csharp: "run_csharp",
+};
+
+const viewTools: Tool[] = [
+  {
+    name: "run_csharp",
+    description: `Compile and run C# code inside Revit, without building a DLL. The code is a method body with these variables already defined:
+- app (Autodesk.Revit.UI.UIApplication), uidoc (UIDocument, null if no document is open), doc (Document, may be null)
+- args (string[]) from the args parameter
+- output (Dictionary<string, object>): entries are added to the result's customData; set output["imagePath"] to an image file to have it returned as an image
+Return any value with "return ...;" (it is serialized to JSON: Elements become {id, name, category, class}, XYZ becomes [x, y, z], ElementId a number). "return;" without a value is not allowed; omitting return returns null.
+Imported namespaces: System, System.Collections.Generic, System.IO, System.Linq, System.Text, Autodesk.Revit.DB (+ .Architecture, .Structure), Autodesk.Revit.UI (+ .Selection). Add more with leading "using X;" lines or the usings parameter. Local functions work; put classes in helpers.
+Transactions: by default (auto) the code runs inside a Transaction that is committed, unless the code creates its own Transaction/TransactionGroup, in which case none is opened. Revit warnings are dismissed and returned in revitWarnings; errors roll the change back.
+Compile errors come back with line numbers of your code (script.cs / helpers.cs). The code runs on Revit's main thread: an endless loop freezes Revit. Lengths are Revit internal units (feet).`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "C# method body to run" },
+        helpers: { type: "string", description: "Optional C# classes/types used by the code" },
+        usings: { type: "array", items: { type: "string" }, description: "Extra namespaces to import, e.g. [\"Autodesk.Revit.DB.Mechanical\"]" },
+        references: { type: "array", items: { type: "string" }, description: "Absolute paths of extra DLLs to reference (they must already be loadable in Revit)" },
+        transaction: {
+          type: "string",
+          enum: ["auto", "none", "rollback"],
+          description: "auto (default): wrap in a committed Transaction unless the code makes its own. none: no transaction. rollback: run, then undo every model change (dry run).",
+        },
+        args: { type: "array", items: { type: "string" }, description: "Strings passed to the code as args" },
+        ...timeoutProp,
+        ...instanceSelectorProps,
+      },
+      required: ["code"],
+    },
+  },
+  {
+    name: "list_views",
+    description:
+      "List the views of the active document in a Revit instance: id, name, type, template, open/active, perspective, whether it can be captured. Also returns the active view.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        nameContains: { type: "string", description: "Only views whose name contains this text" },
+        viewType: { type: "string", description: "Only this Revit ViewType, e.g. ThreeD, FloorPlan, Section, Elevation, Sheet" },
+        includeTemplates: { type: "boolean", description: "Include view templates (default false)" },
+        limit: { type: "number", description: "Maximum views to return (default 200)" },
+        ...timeoutProp,
+        ...instanceSelectorProps,
+      },
+    },
+  },
+  {
+    name: "get_view_info",
+    description:
+      "Get a view's properties: scale, detail level, display style, discipline, crop, template, all view parameters, and for 3D views the camera (eye, forward, up), perspective flag and section box.",
+    inputSchema: {
+      type: "object",
+      properties: { ...viewProp, ...unitsProp, ...timeoutProp, ...instanceSelectorProps },
+    },
+  },
+  {
+    name: "activate_view",
+    description: "Open and make a view the active view in Revit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...viewProp,
+        zoomToFit: { type: "boolean", description: "Zoom to fit after activating" },
+        ...timeoutProp,
+        ...instanceSelectorProps,
+      },
+      required: ["viewId"],
+    },
+  },
+  {
+    name: "set_view_properties",
+    description:
+      "Change view properties in one transaction: detail level, display (visual) style, discipline, scale, crop box, view template, name, 3D section box, or any view parameter by name. Returns the updated view info. Call with no changes to read the current values.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...viewProp,
+        detailLevel: { type: "string", enum: ["Coarse", "Medium", "Fine"] },
+        displayStyle: {
+          type: "string",
+          description: "Revit DisplayStyle, e.g. Wireframe, HLR (hidden line), Shading, ShadingWithEdges, Realistic, FlatColors",
+        },
+        discipline: { type: "string", description: "Architectural, Structural, Mechanical, Electrical, Plumbing, Coordination" },
+        scale: { type: "number", description: "View scale denominator, e.g. 100 for 1:100" },
+        cropBoxActive: { type: "boolean" },
+        cropBoxVisible: { type: "boolean" },
+        viewTemplate: { type: "string", description: "View template id or name to apply; 'none' to remove" },
+        name: { type: "string", description: "Rename the view" },
+        sectionBoxActive: { type: "boolean", description: "3D views: turn the section box on/off" },
+        sectionBox: {
+          type: "object",
+          description: "3D views: section box corners in world coordinates",
+          properties: { min: point3("[x, y, z]"), max: point3("[x, y, z]") },
+          required: ["min", "max"],
+        },
+        sectionBoxElementIds: {
+          type: "array",
+          items: { type: "number" },
+          description: "3D views: fit the section box around these elements",
+        },
+        sectionBoxPadding: { type: "number", description: "Padding around sectionBoxElementIds, in units" },
+        parameters: {
+          type: "object",
+          description:
+            "Any other view parameters by name, e.g. {\"Far Clip Active\": true}. Strings for length parameters use project display units (\"1200 mm\"); numbers are Revit internal units.",
+          additionalProperties: true,
+        },
+        ...unitsProp,
+        ...timeoutProp,
+        ...instanceSelectorProps,
+      },
+    },
+  },
+  {
+    name: "set_view_camera",
+    description:
+      "Set or move the camera of a 3D view (perspective or isometric). Options combine in this order: preset, eye/target/forward/up, orbit, dolly, then zoom. Returns the new camera. Call with no options to read the current camera. Follow with capture_view to see the result.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...viewProp,
+        preset: {
+          type: "string",
+          enum: ["iso-ne", "iso-nw", "iso-se", "iso-sw", "top", "bottom", "front", "back", "left", "right"],
+          description: "Standard direction, framed on target or on the model shown in the view",
+        },
+        eye: point3("Camera position [x, y, z]"),
+        target: point3("Point to look at [x, y, z]; also the pivot for preset and orbit"),
+        forward: point3("View direction vector (instead of target)"),
+        up: point3("Up vector (default keeps current; made perpendicular to forward)"),
+        orbitYaw: { type: "number", description: "Rotate the camera around the pivot about world Z, degrees" },
+        orbitPitch: { type: "number", description: "Tilt the camera around the pivot about its right axis, degrees" },
+        dolly: { type: "number", description: "Move the eye forward (positive) or back (negative) along the view direction, in units" },
+        distanceFactor: { type: "number", description: "With preset: eye distance as a multiple of the model extents diagonal (default 1.2)" },
+        zoomToFit: { type: "boolean", description: "Zoom to fit (default true for presets on isometric views; the view must be open)" },
+        zoomToElementIds: { type: "array", items: { type: "number" }, description: "Activate the view and zoom to these elements" },
+        activate: { type: "boolean", description: "Make the view active first (default false)" },
+        unlock: { type: "boolean", description: "Unlock a locked 3D view to change its camera" },
+        ...unitsProp,
+        ...timeoutProp,
+        ...instanceSelectorProps,
+      },
+    },
+  },
+  {
+    name: "create_3d_view",
+    description:
+      "Create a new perspective or isometric 3D view. Copies the camera, section box, display style and detail level from copyCameraFrom or the active 3D view. Use this to switch an existing view between perspective and isometric.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        perspective: { type: "boolean", description: "true for a perspective (camera) view, false for isometric (default false)" },
+        name: { type: "string", description: "View name (made unique if taken)" },
+        copyCameraFrom: { type: "string", description: "3D view id or name to copy the camera from (default: active view if 3D)" },
+        activate: { type: "boolean", description: "Open the new view (default true)" },
+        ...unitsProp,
+        ...timeoutProp,
+        ...instanceSelectorProps,
+      },
+    },
+  },
+  {
+    name: "capture_view",
+    description:
+      "Render a view to an image with Revit's image export and return it as an image you can see. Works on any printable view (3D, plans, sections, sheets...), not just the active one, and does not depend on the window being visible. The image shows the view's model graphics only, not the Revit UI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...viewProp,
+        width: { type: "number", description: "Image width in pixels (default 1600, max 8000)" },
+        format: { type: "string", enum: ["png", "jpg"], description: "Image format (default png; jpg is smaller)" },
+        fileName: { type: "string", description: "File name without extension" },
+        outputDirectory: {
+          type: "string",
+          description: "Folder to save into (default %LOCALAPPDATA%\\RevitCommandRunner\\captures\\<request id>)",
+        },
+        timeoutSeconds: { type: "number", description: "Maximum time to wait (default: 120)", default: 120 },
+        ...instanceSelectorProps,
+      },
+    },
+  },
+];
+
 // Define MCP tools
 const tools: Tool[] = [
   {
     name: "execute_revit_command",
     description:
-      "Execute a Revit command from a DLL in a specific running Revit instance. The command must implement IExternalCommand or IExternalCommandWithUIApp and be built for that instance's Revit version. If more than one Revit is running, pass instanceId or revitVersion (see list_revit_instances). Returns execution results including success status, executing instance, logs, exceptions, and custom data.",
+      "Execute a Revit command from a DLL in a specific running Revit instance. The command must implement IExternalCommand or IExternalCommandWithUIApp and be built for that instance's Revit version. If more than one Revit is running, pass instanceId or revitVersion (see list_revit_instances). Returns execution results including success status, executing instance, logs, exceptions, and custom data. If customData.imagePath (string) or customData.imagePaths (array) holds absolute image file paths, those images are returned as image content.",
     inputSchema: {
       type: "object",
       properties: {
@@ -461,6 +754,7 @@ const tools: Tool[] = [
       required: ["title", "description"],
     },
   },
+  ...viewTools,
 ];
 
 // Create MCP server
@@ -507,28 +801,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           revitVersion
         );
 
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(result, null, 2),
-            },
-          ],
-        };
+        return { content: await resultContent(result) };
       }
 
       case "get_command_result": {
         const { id } = args as { id: string };
         const result = await getCommandResult(id);
 
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(result, null, 2),
-            },
-          ],
-        };
+        return { content: await resultContent(result) };
       }
 
       case "list_revit_instances": {
@@ -623,8 +903,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         };
       }
 
-      default:
-        throw new Error(`Unknown tool: ${name}`);
+      default: {
+        const builtin = BUILTIN_TOOLS[name];
+        if (!builtin) throw new Error(`Unknown tool: ${name}`);
+
+        const { instanceId, revitVersion, timeoutSeconds, ...params } = (args || {}) as Record<string, any>;
+        const result = await executeBuiltin(
+          builtin,
+          params,
+          timeoutSeconds || (builtin === "capture_view" ? 120 : 60),
+          instanceId,
+          revitVersion
+        );
+        return { content: await resultContent(result), isError: !result.success };
+      }
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);

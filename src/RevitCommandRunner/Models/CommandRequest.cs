@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace RevitCommandRunner.Models
 {
@@ -43,6 +44,19 @@ namespace RevitCommandRunner.Models
         public List<string> Args { get; set; } = new List<string>();
 
         /// <summary>
+        /// Name of a built-in command run by the add-in itself (e.g. "list_views", "capture_view").
+        /// When set, <see cref="DllPath"/> and <see cref="CommandClassName"/> are not used.
+        /// </summary>
+        [JsonProperty("builtin")]
+        public string? Builtin { get; set; }
+
+        /// <summary>
+        /// Parameters for a built-in command.
+        /// </summary>
+        [JsonProperty("params")]
+        public JObject? Params { get; set; }
+
+        /// <summary>
         /// Optional metadata for tracking, logging, or custom purposes.
         /// </summary>
         [JsonProperty("metadata")]
@@ -74,6 +88,12 @@ namespace RevitCommandRunner.Models
             {
                 error = "Id is required";
                 return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(Builtin))
+            {
+                error = string.Empty;
+                return true;
             }
 
             if (string.IsNullOrWhiteSpace(DllPath))

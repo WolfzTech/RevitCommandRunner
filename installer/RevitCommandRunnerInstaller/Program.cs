@@ -42,6 +42,12 @@ internal static class Program
         private readonly CheckBox _openCode = new() { Content = "OpenCode", IsChecked = true };
         private readonly CheckBox _antigravity = new() { Content = "Antigravity", IsChecked = true };
         private readonly CheckBox _cursor = new() { Content = "Cursor", IsChecked = true };
+        private readonly CheckBox _allowCode = new()
+        {
+            Content = "Allow AI to run C# code inside Revit (run_csharp tool)",
+            IsChecked = ReadCodeExecutionSetting(),
+            ToolTip = "Lets AI agents compile and run C# snippets in Revit without building a DLL. Every script is saved to %LOCALAPPDATA%\\RevitCommandRunner\\scripts."
+        };
         private readonly Button _primary = new() { Width = 110, Height = 30 };
         private readonly Button _close = new() { Content = "Close", Width = 90, Height = 30, IsEnabled = true };
 
@@ -52,12 +58,13 @@ internal static class Program
             _uninstall = uninstall;
             Title = uninstall ? "RevitCommandRunner Uninstaller" : "RevitCommandRunner Installer";
             Width = 620;
-            Height = uninstall ? 390 : 470;
+            Height = uninstall ? 390 : 580;
             MinWidth = 560;
-            MinHeight = uninstall ? 340 : 430;
+            MinHeight = uninstall ? 340 : 540;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
             var root = new Grid { Margin = new Thickness(18) };
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -85,11 +92,25 @@ internal static class Program
                 mcpBox.Content = checks;
                 Grid.SetRow(mcpBox, 1);
                 root.Children.Add(mcpBox);
+
+                var codeBox = new GroupBox { Header = "Code execution", Margin = new Thickness(0, 0, 0, 12) };
+                var codePanel = new StackPanel { Margin = new Thickness(10) };
+                codePanel.Children.Add(_allowCode);
+                codePanel.Children.Add(new TextBlock
+                {
+                    Text = "The AI can then change your model without a build step. Only enable this for AI clients you trust. Each script is saved for review.",
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = System.Windows.Media.Brushes.DimGray,
+                    Margin = new Thickness(20, 4, 0, 0)
+                });
+                codeBox.Content = codePanel;
+                Grid.SetRow(codeBox, 2);
+                root.Children.Add(codeBox);
             }
 
             _log.Margin = new Thickness(0, 0, 0, 12);
             _log.Focusable = false;
-            Grid.SetRow(_log, 2);
+            Grid.SetRow(_log, 3);
             root.Children.Add(_log);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -99,7 +120,7 @@ internal static class Program
             _close.Click += (_, _) => Close();
             buttons.Children.Add(_primary);
             buttons.Children.Add(_close);
-            Grid.SetRow(buttons, 3);
+            Grid.SetRow(buttons, 4);
             root.Children.Add(buttons);
 
             Content = root;
@@ -130,7 +151,19 @@ internal static class Program
                 });
 
                 if (!_uninstall)
+                {
                     ConfigureSelectedMcpClients();
+                    bool allowCode = _allowCode.IsChecked == true;
+                    try
+                    {
+                        WriteCodeExecutionSetting(allowCode);
+                        Log(allowCode ? "C# code execution (run_csharp): enabled." : "C# code execution (run_csharp): disabled.");
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"C# code execution setting not saved: {ex.Message}");
+                    }
+                }
 
                 Log(_uninstall ? "Uninstall completed." : "Installation completed. Start Revit to load RevitCommandRunner.");
             }
@@ -190,6 +223,42 @@ internal static class Program
                 _log.ScrollIntoView(message);
             });
         }
+    }
+
+    private static string AddinConfigPath() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName, "config.json");
+
+    /// <summary>Current enableCodeExecution value from the add-in's config.json (false when absent).</summary>
+    private static bool ReadCodeExecutionSetting()
+    {
+        try
+        {
+            var path = AddinConfigPath();
+            if (!File.Exists(path)) return false;
+            return JsonNode.Parse(File.ReadAllText(path))?["enableCodeExecution"]?.GetValue<bool>() ?? false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Sets enableCodeExecution in the add-in's config.json, keeping any other settings.</summary>
+    private static void WriteCodeExecutionSetting(bool enabled)
+    {
+        var path = AddinConfigPath();
+        JsonObject config;
+        try
+        {
+            config = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path))?.AsObject() ?? new JsonObject() : new JsonObject();
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"{path} is not valid JSON, so it was left unchanged ({ex.Message}).");
+        }
+        config["enableCodeExecution"] = enabled;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     private static void Install(string applicationPluginsRoot, string destinationBundle, Action<string> log)

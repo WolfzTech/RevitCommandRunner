@@ -40,6 +40,14 @@ namespace RevitCommandRunner.Models
         public bool DeleteQueueFileAfterRead { get; set; } = true;
 
         /// <summary>
+        /// Allow the run_csharp built-in command to compile and run C# code sent by an AI agent.
+        /// Off by default; the installer sets it from its "Allow AI to run C# code" checkbox.
+        /// Read on every run_csharp request, so changing it needs no Revit restart.
+        /// </summary>
+        [JsonProperty("enableCodeExecution")]
+        public bool EnableCodeExecution { get; set; } = false;
+
+        /// <summary>
         /// Default configuration with standard paths.
         /// </summary>
         public static RevitCommandRunnerConfig Default
@@ -70,7 +78,13 @@ namespace RevitCommandRunner.Models
                 return Default;
 
             string json = File.ReadAllText(path);
-            return JsonConvert.DeserializeObject<RevitCommandRunnerConfig>(json) ?? Default;
+            var config = JsonConvert.DeserializeObject<RevitCommandRunnerConfig>(json) ?? Default;
+
+            // A partial config file (e.g. only enableCodeExecution, written by the installer) keeps the default paths
+            var defaults = Default;
+            if (string.IsNullOrWhiteSpace(config.QueueFilePath)) config.QueueFilePath = defaults.QueueFilePath;
+            if (string.IsNullOrWhiteSpace(config.ResultsDirectory)) config.ResultsDirectory = defaults.ResultsDirectory;
+            return config;
         }
 
         /// <summary>

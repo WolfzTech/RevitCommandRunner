@@ -120,13 +120,27 @@ namespace RevitCommandRunner.Core
                 if (_config.CaptureConsoleLogs)
                     _logCapture.Start();
 
-                // Load and execute command
-                var commandResult = ExecuteCommand(app, request);
+                if (!string.IsNullOrWhiteSpace(request.Builtin))
+                {
+                    // Built-in command handled by the add-in (no DLL)
+                    var builtin = BuiltinCommands.Execute(app, request, _config);
+                    result.Success = builtin.Success;
+                    result.Result = builtin.Success ? "Succeeded" : "Failed";
+                    result.Message = builtin.Message;
+                    result.CustomData = builtin.Data;
+                }
+                else
+                {
+                    // Load and execute command
+                    var commandResult = ExecuteCommand(app, request);
 
-                result.Success = commandResult.Success;
-                result.Result = commandResult.ResultEnum;
-                result.Message = commandResult.Message;
-                result.CustomData = commandResult.CustomData;
+                    result.Success = commandResult.Success;
+                    result.Result = commandResult.ResultEnum;
+                    result.Message = commandResult.Message;
+                    result.CustomData = commandResult.CustomData;
+                    if (commandResult.Exception != null)
+                        result.Exception = commandResult.Exception;
+                }
             }
             catch (Exception ex)
             {
