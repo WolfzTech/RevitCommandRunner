@@ -28,7 +28,9 @@ namespace RevitCommandRunner.Core
             _registry = registry;
             _logCapture = new LogCapture();
 
-            // Set up assembly resolver for dependencies
+            // RevitCommandRunner itself always resolves to the loaded copy (registered first so it wins);
+            // other dependencies come from the command DLL's folder
+            HostAssembly.RegisterResolver();
             AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
         }
 

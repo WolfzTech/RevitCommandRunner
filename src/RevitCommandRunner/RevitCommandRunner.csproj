@@ -15,6 +15,11 @@
     <RepositoryUrl>https://github.com/yourusername/RevitCommandRunner</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <Version>1.0.0</Version>
+    <!-- Command DLLs compile against this assembly (IExternalCommandWithUIApp, ICommandWithData).
+         Keep AssemblyVersion fixed so commands built against any release bind to any installed release.
+         Build-AllVersions.ps1 -Version sets the release number in FileVersion/InformationalVersion only. -->
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>$(Version)</FileVersion>
     <!-- Roslyn ships ~13 localized resource folders; keep English only -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>

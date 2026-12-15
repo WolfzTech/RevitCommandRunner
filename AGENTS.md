@@ -21,6 +21,7 @@
 
 ## Revit Add-In Build
 
+- `RevitCommandRunner.dll`'s AssemblyVersion is pinned to 1.0.0.0: user command DLLs reference it for `IExternalCommandWithUIApp`/`ICommandWithData`, and on Revit 2021-2024 a version mismatch fails to load them. The release number goes in FileVersion/InformationalVersion only (`Build-AllVersions.ps1 -Version`). `Utils/HostAssembly.cs` also resolves any requested version to the loaded copy.
 - `src/RevitCommandRunner/Build-AllVersions.ps1` builds Revit 2021-2027 and temporarily edits `RevitCommandRunner.csproj` to inject per-version Revit API packages; it restores the original file in `finally`.
 - The installed bundle path is `%APPDATA%\Autodesk\ApplicationPlugins\RevitCommandRunner.bundle`.
 - Revit locks installed DLLs while running. Close Revit before reinstalling or replacing the bundle.

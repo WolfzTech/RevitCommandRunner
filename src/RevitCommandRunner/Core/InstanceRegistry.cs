@@ -47,7 +47,7 @@ namespace RevitCommandRunner.Core
                 VersionName = revit.VersionName ?? string.Empty,
                 VersionBuild = revit.VersionBuild ?? string.Empty,
                 SubVersion = TryGet(() => revit.SubVersionNumber) ?? string.Empty,
-                AddinVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? string.Empty,
+                AddinVersion = RevitCommandRunner.Utils.HostAssembly.ReleaseVersion,
             };
 
             string instancesRoot = GetInstancesRoot(baseDirectory);
