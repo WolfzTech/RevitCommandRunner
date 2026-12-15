@@ -16,9 +16,20 @@ internal static class Program
 {
     private const string BundleName = "RevitCommandRunner.bundle";
     private const string AppName = "RevitCommandRunner";
-    private const string AppVersion = "1.0.2";
+    // Stamped at build time: Create-Embedded-Installer.ps1 publishes with -p:Version=<release version>
+    private static readonly string AppVersion = ReadAppVersion();
     private const string Publisher = "WolfzTech";
     private const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RevitCommandRunner";
+
+    private static string ReadAppVersion()
+    {
+        var assembly = System.Reflection.Assembly.GetExecutingAssembly();
+        var informational = (System.Reflection.AssemblyInformationalVersionAttribute?)Attribute.GetCustomAttribute(
+            assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
+        // Drop the "+<commit>" suffix the SDK appends
+        var version = informational?.InformationalVersion?.Split('+')[0];
+        return string.IsNullOrWhiteSpace(version) ? assembly.GetName().Version?.ToString(3) ?? "0.0.0" : version!;
+    }
 
     [STAThread]
     private static int Main(string[] args)

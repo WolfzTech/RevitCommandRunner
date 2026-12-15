@@ -3,6 +3,7 @@
 
 param(
     [string]$Configuration = "Release",
+    [string]$Version = "1.0.0",
     [string]$OutputDir = "..\..\build"
 )
 
@@ -35,10 +36,10 @@ $projectFile = Join-Path $PSScriptRoot "RevitCommandRunner.csproj"
 $successCount = 0
 $failCount = 0
 
-foreach ($version in $revitVersions) {
-    $year = $version.Year
-    $framework = $version.Framework
-    $apiVersion = $version.ApiVersion
+foreach ($revitVersion in $revitVersions) {
+    $year = $revitVersion.Year
+    $framework = $revitVersion.Framework
+    $apiVersion = $revitVersion.ApiVersion
     
     Write-Host "Building for Revit $year..." -ForegroundColor Yellow
     Write-Host "  Framework: $framework" -ForegroundColor Gray
@@ -73,6 +74,7 @@ foreach ($version in $revitVersions) {
             --configuration $Configuration `
             --framework $framework `
             --output $versionOutput `
+            -p:Version=$Version `
             --verbosity minimal 2>&1
         
         if ($LASTEXITCODE -eq 0) {

@@ -42,7 +42,10 @@ if (Test-Path $stagingDir) {
 New-Item -ItemType Directory -Path $stagingDir | Out-Null
 
 Copy-Item -Path $buildPath -Destination $stagingDir -Recurse -Force
-Copy-Item -Path "$PSScriptRoot\PackageContents.xml" -Destination (Join-Path $stagingDir "RevitCommandRunner.bundle\PackageContents.xml") -Force
+$stagedManifest = Join-Path $stagingDir "RevitCommandRunner.bundle\PackageContents.xml"
+Copy-Item -Path "$PSScriptRoot\PackageContents.xml" -Destination $stagedManifest -Force
+# Stamp the release version into the Autodesk bundle manifest
+(Get-Content $stagedManifest -Raw) -replace 'AppVersion="[^"]*"', "AppVersion=`"$Version`"" | Set-Content -Path $stagedManifest -NoNewline
 
 Write-Host "Step 2: Adding MCP server..." -ForegroundColor Yellow
 $mcpSourceRoot = Join-Path $PSScriptRoot "..\mcp-server"
@@ -94,7 +97,7 @@ if ($csproj -notmatch '<EmbeddedResource Include="Resources\\bundle.zip"') {
 
 try {
     Write-Host "Step 5: Building installer..." -ForegroundColor Yellow
-    dotnet publish $installerProjectPath -c Release -r win-x64 -o "$PSScriptRoot\bin" | Out-Null
+    dotnet publish $installerProjectPath -c Release -r win-x64 -o "$PSScriptRoot\bin" -p:Version=$Version | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Build failed" -ForegroundColor Red
         exit 1

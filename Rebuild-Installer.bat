@@ -52,7 +52,7 @@ if errorlevel 1 (
 )
 
 echo [1/3] Building Revit bundle...
-pwsh -NoProfile -ExecutionPolicy Bypass -File "%ROOT%src\RevitCommandRunner\Build-AllVersions.ps1" -Configuration Release
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%ROOT%src\RevitCommandRunner\Build-AllVersions.ps1" -Configuration Release -Version "%VERSION%"
 if errorlevel 1 (
   echo [ERROR] Build-AllVersions.ps1 failed.
   echo.
