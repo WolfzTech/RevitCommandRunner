@@ -120,41 +120,61 @@ Standard `IExternalCommand` is also supported, but `IExternalCommandWithUIApp` i
 
 ### Assembly Loading Errors (0x80131515)
 
-If you encounter errors like:
+HRESULT `0x80131515` is shared by two unrelated .NET errors. RevitCommandRunner handles both automatically.
+
+---
+
+#### Case 1: Blocked Zone (cloud-synced or downloaded DLLs)
 
 ```
-Could not load file or assembly 'YourDLL, Version=X.X.X.X, Culture=neutral, PublicKeyToken=null'. 
+Could not load file or assembly 'YourDLL, Version=X.X.X.X, Culture=neutral, PublicKeyToken=null'.
 Operation is not supported. (0x80131515)
 ```
 
-This is the `LOAD_FROM_BLOCKED_ZONE` error caused by Windows security restrictions. It occurs when:
+Caused by Windows security restrictions when:
 
 - Your DLL is in a **cloud-synced folder** (OneDrive, Dropbox, Google Drive, etc.)
 - The DLL is marked as **"downloaded from the internet"** by Windows
-- The path is treated as an **untrusted zone**
 
-**The Fix (Automatic in v1.0.3+)**
+**Automatic fix:** RevitCommandRunner removes the `Zone.Identifier` alternate data stream and falls back to byte-stream loading if unblocking fails.
 
-RevitCommandRunner automatically handles this by:
-
-1. **Programmatically unblocking files** - Removes the `Zone.Identifier` alternate data stream
-2. **Fallback to byte-stream loading** - If unblocking fails, loads assemblies via memory stream
-3. **Dependency resolution** - Applies the same logic to all dependency DLLs
-
-**Manual Workaround (If Needed)**
-
-If issues persist, manually unblock your DLLs:
+**Manual workaround:**
 
 ```powershell
 Unblock-File -Path "d:\YourProject\bin\2026\*.dll"
 ```
 
-Or move your project outside cloud-synced folders to a local directory like `C:\Projects\`.
+Or move your project to a local directory like `C:\Projects\`.
 
-**Technical Details**
+---
 
-The error code `0x80131515` specifically means the assembly is from an untrusted zone. The fix is implemented in:
+#### Case 2: Native P/Invoke in Collectible ALC (Revit 2025+, .NET 8)
 
-- [`AssemblyLoaderV2.cs`](src/RevitCommandRunner/Utils/AssemblyLoaderV2.cs) - Main assembly loader with unblocking
-- [`CommandExecutor.cs`](src/RevitCommandRunner/Core/CommandExecutor.cs) - Dependency resolver with fallback
-- [`CollectibleAssemblyLoadContext`](src/RevitCommandRunner/Utils/AssemblyLoaderV2.cs#L15) - .NET 8+ context loader
+```
+Could not load file or assembly 'Xbim.Ifc, Version=6.0.0.0, Culture=neutral, PublicKeyToken=11e3655e576ec5a9'.
+Operation is not supported. (0x80131515)
+```
+
+On Revit 2025+ (.NET 8), RevitCommandRunner loads plugin DLLs into a *collectible* `AssemblyLoadContext` so assemblies can be unloaded and memory reclaimed after each run. The .NET runtime enforces a hard restriction: **assemblies with native P/Invoke cannot be loaded into a collectible context.** The runtime cannot guarantee the lifetime of a native DLL (e.g., `esent.dll`) and refuses to load it.
+
+This affects any plugin that depends on libraries using native interop, most commonly:
+
+| Library | Native dependency |
+|---|---|
+| Xbim.Ifc v6 | `Xbim.IO.Esent` → `esent.dll` (Windows ESENT engine) |
+| Any `[DllImport]` assembly | The referenced native DLL |
+
+**Automatic fix:** RevitCommandRunner catches the `NotSupportedException`, logs a warning, and retries the same command with a *non-collectible* context. The command runs successfully on the second attempt. You will see this message in the logs:
+
+```
+[Warning] Collectible ALC failed (native P/Invoke dependency, e.g. Xbim Esent). Retrying with non-collectible context.
+```
+
+**Trade-off:** Assemblies that fall back to non-collectible loading are not unloaded after execution. Memory is held until Revit restarts. This is the same behavior as Revit 2024 and earlier. Pure managed command DLLs (no native interop) are unaffected and continue to use collectible loading with full unloading support.
+
+---
+
+**Implementation references:**
+
+- [`AssemblyLoaderV2.cs`](src/RevitCommandRunner/Utils/AssemblyLoaderV2.cs) - `CollectibleAssemblyLoadContext` and `NonCollectibleAssemblyLoadContext`
+- [`CommandExecutor.cs`](src/RevitCommandRunner/Core/CommandExecutor.cs) - `LoadAndExecute` with collectible→non-collectible retry and `IsNativePInvokeCollectibleError`

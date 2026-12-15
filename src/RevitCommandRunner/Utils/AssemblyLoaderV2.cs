@@ -14,6 +14,19 @@ namespace RevitCommandRunner.Utils
     /// </summary>
     internal sealed class CollectibleAssemblyLoadContext : AssemblyLoadContext
     {
+        // Assemblies that define shared interfaces between host and plugin.
+        // These must always come from the default context so type identity is preserved
+        // across the ALC boundary (IsAssignableFrom, is, as all depend on reference equality).
+        // Do NOT use a name-only scan of Default.Assemblies — that would kill version isolation
+        // for plugins that intentionally bundle a different version of a shared library.
+        internal static readonly HashSet<string> _hostAssemblies = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "RevitCommandRunner",   // IExternalCommandWithUIApp, ICommandWithData
+            "RevitAPI",             // Document, Element, ElementSet, …
+            "RevitAPIUI",           // UIApplication, IExternalCommand, Result, …
+            "AdWindows",            // Revit UI framework
+        };
+
         private readonly AssemblyDependencyResolver _resolver;
         private readonly string _pluginDirectory;
 
@@ -25,23 +38,20 @@ namespace RevitCommandRunner.Utils
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
+            // Host/framework assemblies come from the default context — type identity preserved.
+            if (_hostAssemblies.Contains(assemblyName.Name ?? ""))
+                return null;
+
             // First try the dependency resolver (uses .deps.json)
             string? assemblyPath = _resolver.ResolveAssemblyToPath(assemblyName);
             if (assemblyPath != null)
-            {
                 return LoadAssemblySafely(assemblyPath);
-            }
 
             // Fallback: probe the plugin directory for the DLL
-            // This handles dependencies like Xbim.Ifc that aren't in .deps.json
-            string fileName = assemblyName.Name + ".dll";
-            string localPath = Path.Combine(_pluginDirectory, fileName);
+            string localPath = Path.Combine(_pluginDirectory, assemblyName.Name + ".dll");
             if (File.Exists(localPath))
-            {
                 return LoadAssemblySafely(localPath);
-            }
 
-            // Not found - let default resolution handle it
             return null;
         }
         
@@ -73,6 +83,59 @@ namespace RevitCommandRunner.Utils
             return libraryPath == null ? IntPtr.Zero : LoadUnmanagedDllFromPath(libraryPath);
         }
     }
+
+    /// <summary>
+    /// Non-collectible assembly load context for assemblies with native P/Invoke dependencies.
+    /// Used as fallback when collectible loading fails (e.g., Xbim.Ifc → Xbim.IO.Esent → esent.dll P/Invoke).
+    /// Uses LoadFromAssemblyPath instead of LoadFromStream to support native interop.
+    /// </summary>
+    internal sealed class NonCollectibleAssemblyLoadContext : AssemblyLoadContext
+    {
+        private readonly AssemblyDependencyResolver _resolver;
+        private readonly string _pluginDirectory;
+
+        public NonCollectibleAssemblyLoadContext(string pluginPath) : base(isCollectible: false)
+        {
+            _resolver = new AssemblyDependencyResolver(pluginPath);
+            _pluginDirectory = Path.GetDirectoryName(pluginPath) ?? "";
+        }
+
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            // Same host-assembly deferral as CollectibleAssemblyLoadContext — type identity.
+            if (CollectibleAssemblyLoadContext._hostAssemblies.Contains(assemblyName.Name ?? ""))
+                return null;
+
+            string? assemblyPath = _resolver.ResolveAssemblyToPath(assemblyName);
+            if (assemblyPath != null)
+                return LoadAssemblySafely(assemblyPath);
+
+            string localPath = Path.Combine(_pluginDirectory, assemblyName.Name + ".dll");
+            if (File.Exists(localPath))
+                return LoadAssemblySafely(localPath);
+
+            return null;
+        }
+
+        private Assembly? LoadAssemblySafely(string assemblyPath)
+        {
+            try
+            {
+                AssemblyLoaderV2.TryUnblockFile(assemblyPath);
+                return LoadFromAssemblyPath(assemblyPath);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+        {
+            string? libraryPath = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
+            return libraryPath == null ? IntPtr.Zero : LoadUnmanagedDllFromPath(libraryPath);
+        }
+    }
 #endif
 
     /// <summary>
@@ -85,10 +148,10 @@ namespace RevitCommandRunner.Utils
         /// Load assembly with the best available strategy for the current runtime.
         /// Returns the assembly and an optional unload action.
         /// </summary>
-        public static (Assembly Assembly, Action? Unload) LoadAssembly(string dllPath)
+        public static (Assembly Assembly, Action? Unload) LoadAssembly(string dllPath, bool isCollectible = true)
         {
 #if NETCOREAPP
-            return LoadWithContext(dllPath);
+            return isCollectible ? LoadWithContext(dllPath) : LoadWithNonCollectibleContext(dllPath);
 #else
             return LoadFromBytes(dllPath);
 #endif
@@ -128,6 +191,14 @@ namespace RevitCommandRunner.Utils
             };
 
             return (assembly, unload);
+        }
+
+        private static (Assembly, Action?) LoadWithNonCollectibleContext(string dllPath)
+        {
+            var context = new NonCollectibleAssemblyLoadContext(dllPath);
+            TryUnblockFile(dllPath);
+            var assembly = context.LoadFromAssemblyPath(dllPath);
+            return (assembly, null); // Non-collectible contexts cannot be unloaded
         }
 #endif
 
@@ -183,10 +254,12 @@ namespace RevitCommandRunner.Utils
         /// <summary>
         /// Get a description of the current loading strategy.
         /// </summary>
-        public static string GetStrategyDescription()
+        public static string GetStrategyDescription(bool isCollectible = true)
         {
 #if NETCOREAPP
-            return "AssemblyLoadContext (collectible) - Supports true unloading";
+            return isCollectible
+                ? "AssemblyLoadContext (collectible) - Supports true unloading"
+                : "AssemblyLoadContext (non-collectible) - Native P/Invoke compatible, no unloading";
 #else
             return "Assembly.Load(bytes) - Hot-reload only, no unloading";
 #endif

@@ -18,6 +18,18 @@ namespace RevitCommandRunner.Models
         public string Id { get; set; } = string.Empty;
 
         /// <summary>
+        /// Revit instance that executed the command (e.g. "Revit2024-12345").
+        /// </summary>
+        [JsonProperty("instanceId")]
+        public string? InstanceId { get; set; }
+
+        /// <summary>
+        /// Revit major version of the executing instance (e.g. "2024").
+        /// </summary>
+        [JsonProperty("revitVersion")]
+        public string? RevitVersion { get; set; }
+
+        /// <summary>
         /// Whether the command executed successfully (no exceptions thrown).
         /// </summary>
         [JsonProperty("success")]

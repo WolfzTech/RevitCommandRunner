@@ -28,7 +28,10 @@
 ## MCP Runtime
 
 - MCP server source is `mcp-server/src/index.ts`; compiled files are copied from `mcp-server/dist` into the installer bundle.
-- Runtime IPC is file-based under `%LOCALAPPDATA%\RevitCommandRunner`: `command-queue.json` and `results\results-{id}.json`.
+- Runtime IPC is file-based under `%LOCALAPPDATA%\RevitCommandRunner`: `results\results-{id}.json` (shared), plus one folder per Revit process at `instances\Revit{year}-{pid}\` with `instance.json` (version, PID, busy/idle, active/open documents) and its own `command-queue.json`.
+- `InstanceRegistry` owns the instance folder: it is created on startup, refreshed on view/document events and around each command, deleted on shutdown, and stale folders (dead PID or reused PID) are cleaned up on the next Revit start.
+- The MCP server routes commands by `instanceId`/`revitVersion` and refuses to guess when several instances match. The legacy shared `command-queue.json` still works; queue files are claimed by atomic rename, so only one instance runs each request.
+- `report_addin_issue` writes add-in problem reports from the AI to `issues\issue-*.json`; the server `instructions` tell the AI to use it and also tell the user.
 - The Revit entrypoint is `CommandQueueMonitor : IExternalApplication`; it watches the queue file and raises an `ExternalEvent` to execute commands safely in Revit.
 
 ## Installer MCP Config Gotchas
